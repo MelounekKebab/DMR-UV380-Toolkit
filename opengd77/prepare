@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+
+printf '\xFF%.0s' {1..297904} > MDUV380_firmware/application/source/linkerdata/codec_bin_section_1.bin

@@ -1,0 +1,25 @@
+# Build intermediates (STM32CubeIDE / make)
+*.o
+*.d
+*.su
+*.cyclo
+*.elf
+*.map
+*.list
+objects.list
+*.tmp
+
+# The empty codec placeholder written by ./prepare (the real codec is never in source)
+opengd77/MDUV380_firmware/application/source/linkerdata/*.bin
+
+# Python / tooling
+__pycache__/
+*.pyc
+
+# OS junk
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Built app binary (build it with tools/heardlog/build.bat)
+tools/heardlog/HeardLog.exe
