@@ -48,6 +48,7 @@ typedef enum
 #define DMRDATA_F_CONF   0x02// confirmed data
 #define DMRDATA_F_ENC    0x04// an extended (proprietary) header came first: probably encrypted
 #define DMRDATA_F_GROUP  0x08// group data (header G/I bit)
+#define DMRDATA_F_DEC    0x10// TA8BMO: it was encrypted (F_ENC) and a stored key decrypted it here
 
 typedef struct
 {
@@ -88,6 +89,7 @@ typedef struct
 	uint8_t  slot;
 	uint8_t  padBytes;
 	uint8_t  extPending;// a DPF 15 header was seen: the next message is flagged ENC
+	uint8_t  extHdr[12];// TA8BMO: the proprietary (DPF 15) header seen before an encrypted message (KID / MI for decryption)
 	uint8_t  cc;// colour code of the message being collected
 	uint8_t  foundCc;// colour code and slot of the newest data header (valid when headers != 0)
 	uint8_t  foundSlot;

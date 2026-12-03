@@ -287,6 +287,7 @@ void powerDown(bool doNotSavePowerOffState)
 #endif
 	}
 
+	uiChannelModeSaveSquelch();
 	settingsSaveSettings(true);
 	codeplugSaveLastUsedChannelInZone();
 
@@ -779,6 +780,7 @@ void powerOffFinalStage(bool maintainRTC, bool forceSuspend)
 #endif
 
 	m = ticksGetMillis();
+	uiChannelModeSaveSquelch();
 	settingsSaveSettings(true);
 
 	// Give it a bit of time before pulling the plug as DM-1801 EEPROM looks slower

@@ -4,7 +4,7 @@
  * sending them: HRC6000DataTxLoad() in HR-C6000.c, in place of a voice call (repeater wake up and timing as for voice).
  *
  *  Up / Down     choose the line
- *  Type          Left / Right: TMS or LRRP
+ *  Type          Left / Right: TMS text, LRRP position, or LRRP request (ask a radio for its position)
  *  To            digits: radio ID, #: delete a digit, *: all radios
  *  Text          multi-tap on the digit keys (2 abc ... 9 wxyz, 1 .,?!-1, 0 space 0), #: delete, *: upper / lower case
  *  Green         send
@@ -102,7 +102,7 @@ DMRDATA_COLD static void dsDraw(void)
 		switch (mNum)
 		{
 			case 0:
-				snprintf(buf, sizeof(buf), "Type:%s", ((ds.kind == DMRDATATX_LRRP) ? "LRRP pos." : "TMS text"));
+				snprintf(buf, sizeof(buf), "Type:%s", ((ds.kind == DMRDATATX_TMS) ? "TMS text" : ((ds.kind == DMRDATATX_LRRP) ? "LRRP pos." : "LRRP req.")));
 				break;
 			case 1:
 				if (ds.dst == 0U)
@@ -133,6 +133,10 @@ DMRDATA_COLD static void dsDraw(void)
 					{
 						snprintf(buf, sizeof(buf), "Pos %s:none", src);
 					}
+				}
+				else if (ds.kind == DMRDATATX_LRRP_REQ)
+				{
+					snprintf(buf, sizeof(buf), "Info:asks for pos");
 				}
 				else
 				{
@@ -345,9 +349,13 @@ DMRDATA_COLD menuStatus_t menuDataSend(uiEvent_t *ev, bool isFirstRun)
 			menuSystemMenuDecrement(&menuDataGlobal.currentItemIndex, DS_ITEMS);
 			ds.lastKey = 0;
 		}
-		else if ((item == 0) && (KEYCHECK_PRESS(ev->keys, KEY_RIGHT) || KEYCHECK_PRESS(ev->keys, KEY_LEFT)))
+		else if ((item == 0) && KEYCHECK_PRESS(ev->keys, KEY_RIGHT))
 		{
-			ds.kind = ((ds.kind == DMRDATATX_TMS) ? DMRDATATX_LRRP : DMRDATATX_TMS);
+			ds.kind = (uint8_t)((ds.kind + 1U) % 3U);// TMS -> LRRP pos -> LRRP req
+		}
+		else if ((item == 0) && KEYCHECK_PRESS(ev->keys, KEY_LEFT))
+		{
+			ds.kind = (uint8_t)((ds.kind + 2U) % 3U);
 		}
 		else if (item == 1)
 		{

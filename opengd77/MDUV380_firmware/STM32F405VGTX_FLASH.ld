@@ -222,6 +222,15 @@ SECTIONS
     . = ALIGN(4);
   } >CCMRAM
 
+  /* CCM RAM that is neither loaded nor cleared, so it takes no flash: the code clears it before first use (v1.2, the APRS decoders). */
+  .ccmnoload (NOLOAD) :
+  {
+    . = ALIGN(4);
+    *(.ccmnoload)
+    *(.ccmnoload*)
+    . = ALIGN(4);
+  } >CCMRAM
+
 
   /* Uninitialized data section into "RAM" Ram type memory */
   . = ALIGN(4);

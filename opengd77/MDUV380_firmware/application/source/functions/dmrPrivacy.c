@@ -902,6 +902,110 @@ static const uint8_t *cryptoKeyForKid(uint8_t kid)
 	return NULL;
 }
 
+// DMR data CRC-32 (ETSI TS 102 361-1 B.3.9): the octets taken in pairs, the second of each pair first. Same routine
+// the data sender (dmrDataTx.h) uses, so a correctly decrypted message's own trailing CRC checks out.
+static uint32_t dmrDataCrc32(const uint8_t *p, unsigned n)
+{
+	uint32_t crc = 0;
+
+	for (unsigned i = 0; i < n; i += 2)
+	{
+		for (int k = 1; k >= 0; k--)
+		{
+			uint8_t v = (((i + (unsigned)k) < n) ? p[i + (unsigned)k] : 0U);
+
+			crc ^= ((uint32_t)v << 24);
+			for (int b = 0; b < 8; b++)
+			{
+				crc = ((crc & 0x80000000U) ? ((crc << 1) ^ 0x04C11DB7U) : (crc << 1));
+			}
+		}
+	}
+	return crc;
+}
+
+// TA8BMO: self-validating decryption of a received encrypted DMR DATA message (Motorola Enhanced Privacy / ARC4).
+// Voice decryption is verified against real dsd-fme logs; encrypted DATA has no reference capture here, so instead of
+// trusting one byte layout this tries every stored key, a few MI positions in the proprietary header, and both the
+// voice drop and no drop, and accepts a candidate only when the decrypted bytes check out. Two independent checks are
+// used so it works for EVERY data type, IP and not: (1) the message's own CRC-32 over the whole decrypted body (covers
+// any data type), and (2) a valid IPv4 header (covers LRRP / TMS / ARS even when the CRC was not captured whole). A
+// wrong key / layout never passes either check, so a message that is displayed is never corrupted. See dmrPrivacy.h.
+// len = the message body (no pad / CRC); total = body + pad + CRC-32 held in buf (for the CRC check), <= buffer size.
+bool dmrPrivacyTryDecryptData(const uint8_t *extHdr, uint8_t *buf, unsigned len, unsigned total)
+{
+	static const unsigned DROPS[2] = { DMR_PRIVACY_RC4_DROP, 0U };
+	unsigned declen = ((total > len) ? total : len);// decrypt the CRC region too, so the CRC check can run
+	uint8_t key9[DMR_PRIVACY_RC4_KEY_BYTES];
+
+	if ((dmrPrivacyIsEnabled() == false) || (cryptoLoaded == false) || (extHdr == NULL) || (len < 4U) || (declen > 256U))
+	{
+		return false;
+	}
+
+	for (int ki = 0; ki < DMR_CRYPTO_KEYS; ki++)
+	{
+		if (cryptoCfg.keys[ki].used == 0U)
+		{
+			continue;
+		}
+		memcpy(&key9[0], cryptoCfg.keys[ki].key, DMR_PRIVACY_KEY_BYTES);
+
+		for (int off = 2; (off + 4) <= 12; off++)// the MI sits somewhere in the 12 byte proprietary header
+		{
+			memcpy(&key9[DMR_PRIVACY_KEY_BYTES], &extHdr[off], 4);
+
+			for (int di = 0; di < 2; di++)
+			{
+				rc4Pos_t pos = { 0, 0 };
+				uint8_t plain[256];
+				bool ok = false;
+
+				rc4Init(rc4S, key9, DMR_PRIVACY_RC4_KEY_BYTES);
+				for (unsigned d = 0; d < DROPS[di]; d++)
+				{
+					(void)rc4Next(rc4S, &pos);
+				}
+				for (unsigned i = 0; i < declen; i++)
+				{
+					plain[i] = (uint8_t)(buf[i] ^ rc4Next(rc4S, &pos));
+				}
+
+				// (1) CRC-32 of the whole body (any data type)
+				if ((total >= (len + 4U)) && (total <= declen) && (total >= 4U))
+				{
+					unsigned c = (total - 4U);
+					uint32_t want = (((uint32_t)plain[c]) | ((uint32_t)plain[c + 1] << 8) |
+							((uint32_t)plain[c + 2] << 16) | ((uint32_t)plain[c + 3] << 24));
+
+					if (dmrDataCrc32(plain, c) == want)
+					{
+						ok = true;
+					}
+				}
+				// (2) a valid IPv4 header (LRRP / TMS / ARS ...)
+				if ((ok == false) && (len >= 20U))
+				{
+					unsigned iplen = (((unsigned)plain[2] << 8) | plain[3]);
+
+					if ((plain[0] == 0x45U) && ((plain[9] == 0x11U) || (plain[9] == 0x01U) || (plain[9] == 0x06U)) &&
+							(iplen >= 20U) && (iplen <= len))
+					{
+						ok = true;
+					}
+				}
+
+				if (ok)
+				{
+					memcpy(buf, plain, declen);// this key / MI / drop is right: keep the decrypted message
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
 // ---- the AMBE+2 frame encoder: the inverse of initFrame() in codec.c ----
 
 static const uint16_t GOLAY_ROWS[12] = { 0x063A, 0x031D, 0x07B4, 0x03DA, 0x01ED, 0x06CC, 0x0366, 0x01B3, 0x06E3, 0x054B, 0x049F, 0x0475 };

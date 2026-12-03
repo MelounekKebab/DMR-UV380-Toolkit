@@ -7,6 +7,7 @@
  */
 #include <string.h>
 #include "functions/dmrData.h"
+#include "functions/dmrPrivacy.h"
 #include "functions/ticks.h"
 #include "functions/trx.h"
 #include "hardware/SPI_Flash.h"
@@ -158,10 +159,11 @@ DMRDATA_COLD static void ddPush(dmrDataMsg_t *m, const uint8_t *head, uint32_t h
 }
 
 // All blocks of the message in dd.buf have arrived (len bytes, without CRC-32 and pad octets): work out what it is.
-DMRDATA_COLD static void ddFinish(uint32_t len)
+DMRDATA_COLD static void ddFinish(uint32_t len, uint32_t total)
 {
 	dmrDataMsg_t m;
 	uint32_t n = ((len < DMRDATA_BUF_SIZE) ? len : DMRDATA_BUF_SIZE);// bytes held
+	uint32_t totBuf = ((total < DMRDATA_BUF_SIZE) ? total : DMRDATA_BUF_SIZE);// body + pad + CRC held, for the CRC check
 	const uint8_t *payload = dd.buf;
 	uint32_t pn = n;
 	uint32_t plen = len;
@@ -172,7 +174,14 @@ DMRDATA_COLD static void ddFinish(uint32_t len)
 	memset(&m, 0, sizeof(m));
 	m.kind = DMRDATA_KIND_RAW;
 
-	if ((dd.sap == SAP_IP) && (n >= 20U) && ((dd.buf[0] >> 4) == 4U))
+	// TA8BMO: an encrypted message is deciphered in place with a stored key before it is parsed (self-validating, so
+	// it only changes the buffer when the result is clearly a valid IPv4 header). The ENC flag stays; DEC is added.
+	if ((dd.flags & DMRDATA_F_ENC) && (n >= 4U) && dmrPrivacyTryDecryptData(dd.extHdr, dd.buf, n, totBuf))
+	{
+		dd.flags |= DMRDATA_F_DEC;
+	}
+
+	if (((dd.sap == SAP_IP) || ((dd.flags & DMRDATA_F_DEC) != 0U)) && (n >= 20U) && ((dd.buf[0] >> 4) == 4U))
 	{
 		uint32_t hl = ((uint32_t)(dd.buf[0] & 0x0FU) * 4U);// IPv4 header length
 
@@ -252,10 +261,27 @@ DMRDATA_COLD const char *dmrDataSystemName(uint8_t type)
 	}
 }
 
-// Classify from one CSBK. A stronger result wins over a weaker one, so a single conventional preamble does not
-// override a trunking announcement seen a moment earlier.
+// How sure / specific a system type is: a stronger, more specific result wins over a weaker one, so a single
+// conventional preamble never overrides a branded trunking announcement, and the guess only ever moves "up".
+DMRDATA_COLD static uint8_t sysStrength(uint8_t t)
+{
+	switch (t)
+	{
+		case DMR_SYS_ENCRYPTED:    return 5;// a PI header was seen: most specific
+		case DMR_SYS_CONNECT_PLUS:
+		case DMR_SYS_CAP_PLUS:
+		case DMR_SYS_HYTERA:       return 4;// a vendor feature-set ID: branded trunking
+		case DMR_SYS_TIER3:        return 3;// ETSI trunking control
+		case DMR_SYS_TIER2:        return 1;// conventional
+		default:                   return 0;
+	}
+}
+
+// Classify from one CSBK (control burst). The feature-set (manufacturer) ID in p[1] names a branded trunking system;
+// with the standard ID the opcode tells ETSI Tier III trunking control from a conventional (Tier II) CSBK.
 DMRDATA_COLD void dmrDataNoteCSBK(const uint8_t *p)
 {
+	uint8_t lb = (uint8_t)((p[0] >> 7) & 1U);// last-block bit
 	uint8_t csbko = (uint8_t)(p[0] & 0x3FU);
 	uint8_t fid = p[1];
 	uint8_t guess = DMR_SYS_UNKNOWN;
@@ -263,40 +289,47 @@ DMRDATA_COLD void dmrDataNoteCSBK(const uint8_t *p)
 	ddEnsure();
 	sysLastCsbko = csbko;
 	sysLastFid = fid;
+	(void)lb;
 
-	if (fid == 0x06U)
+	switch (fid)
 	{
-		guess = DMR_SYS_CONNECT_PLUS;// Motorola Connect Plus feature set
-	}
-	else if (fid == 0x10U)
-	{
-		guess = DMR_SYS_CAP_PLUS;// Motorola (Capacity Plus and the like)
-	}
-	else if (fid == 0x68U)
-	{
-		guess = DMR_SYS_HYTERA;// Hytera feature set (XPT and others)
-	}
-	else if (fid == 0x00U)
-	{
-		// ETSI DMR Tier III trunking control opcodes (C_ALOHA, P_CLEAR, P_PROTECT, grants, announcements)
-		if ((csbko == 0x19U) || (csbko == 0x1CU) || (csbko == 0x1DU) || (csbko == 0x24U) || (csbko == 0x25U) ||
-				(csbko == 0x26U) || (csbko == 0x27U) || (csbko == 0x28U) || (csbko == 0x2AU) || ((csbko >= 0x30U) && (csbko <= 0x3CU)))
-		{
-			guess = DMR_SYS_TIER3;
-		}
-		else
-		{
-			guess = DMR_SYS_TIER2;// conventional CSBK (preamble, etc.)
-		}
+		case 0x06U:// Motorola Connect Plus feature set
+			guess = DMR_SYS_CONNECT_PLUS;
+			break;
+		case 0x10U:// Motorola / DMR Association standard feature set: Capacity Plus (single / multi site) and Cap Max
+			guess = DMR_SYS_CAP_PLUS;
+			break;
+		case 0x68U:// Hytera feature set (XPT single / multi site and others)
+		case 0x08U:// Hytera also uses this manufacturer ID on some CSBKs
+			guess = DMR_SYS_HYTERA;
+			break;
+		case 0x00U:
+			// ETSI DMR Tier III trunking control opcodes: aloha, announcements (Tv/Txct), acks, clear/protect,
+			// move, and the voice / data channel grants. Anything else with the standard ID is conventional.
+			if ((csbko == 0x19U) ||                           // C_UNVCH (move)
+					(csbko == 0x1CU) || (csbko == 0x1DU) ||       // C_BCAST / P_PROTECT family
+					(csbko == 0x1EU) || (csbko == 0x1FU) ||       // announcement variants
+					((csbko >= 0x24U) && (csbko <= 0x2CU)) ||     // C_ALOHA, C_ACKU/D, C_AHOY, C_RAND, C_MAINT ...
+					((csbko >= 0x30U) && (csbko <= 0x3FU)))       // P_GRANT / grants / vendor-trunking opcodes
+			{
+				guess = DMR_SYS_TIER3;
+			}
+			else
+			{
+				guess = DMR_SYS_TIER2;// preamble and the other conventional CSBKs
+			}
+			break;
+		default:
+			// an unknown manufacturer ID still means a CSBK is on the air, i.e. at least a conventional DMR system
+			guess = DMR_SYS_TIER2;
+			break;
 	}
 
-	// keep the strongest guess (trunking / branded over plain Tier2)
-	if ((guess != DMR_SYS_UNKNOWN) && ((sysType == DMR_SYS_UNKNOWN) || (sysType == DMR_SYS_TIER2) || (guess != DMR_SYS_TIER2)))
+	// move the guess up to the strongest seen; an encrypted call (PI header) is only relaxed by branded trunking,
+	// never by a plain conventional CSBK, so an encrypted trunked system still shows as encrypted.
+	if (sysStrength(guess) > sysStrength(sysType))
 	{
-		if ((sysType != DMR_SYS_ENCRYPTED) || (guess != DMR_SYS_TIER2))
-		{
-			sysType = guess;
-		}
+		sysType = guess;
 	}
 }
 
@@ -375,6 +408,7 @@ DMRDATA_COLD void dmrDataNoteBurst(uint8_t dataType, uint8_t slot, uint8_t cc, c
 		{
 			dd.extHeaders++;
 			dd.extPending = 1;// proprietary header (MFID in p[1]); the message after it is probably encrypted
+			memcpy(dd.extHdr, p, sizeof(dd.extHdr));// TA8BMO: keep it, it carries the key id / MI for decryption
 			return;
 		}
 
@@ -468,7 +502,7 @@ DMRDATA_COLD void dmrDataNoteBurst(uint8_t dataType, uint8_t slot, uint8_t cc, c
 		uint32_t total = ((uint32_t)dd.blockIdx * dataLen);
 		uint32_t tail = (4U + dd.padBytes);// CRC-32 and the pad octets at the end
 
-		ddFinish((total > tail) ? (total - tail) : 0U);
+		ddFinish((total > tail) ? (total - tail) : 0U, total);
 	}
 }
 
@@ -496,6 +530,8 @@ DMRDATA_COLD const char *dmrDataTypeName(const dmrDataMsg_t *m)
 	{
 		case 4001:
 			return "LRRP";
+		case 4004:
+			return "XCMP";
 		case 4005:
 		case 4024:
 			return "ARS";
@@ -503,6 +539,8 @@ DMRDATA_COLD const char *dmrDataTypeName(const dmrDataMsg_t *m)
 			return "TMS";
 		case 4008:
 			return "TELE";
+		case 4013:
+			return "BM";// battery management / over-the-air
 		case 5016:
 			return "ETSI";
 		default:

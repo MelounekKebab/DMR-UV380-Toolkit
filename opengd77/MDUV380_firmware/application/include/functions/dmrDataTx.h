@@ -20,7 +20,7 @@
 #define DMRDATATX_MAX_BURSTS    32// the header + 31 blocks: up to ~160 characters of text
 #define DMRDATATX_ALL_CALL      0xFFFFFFU
 
-enum { DMRDATATX_TMS = 0, DMRDATATX_LRRP };
+enum { DMRDATATX_TMS = 0, DMRDATATX_LRRP, DMRDATATX_LRRP_REQ };// TMS text, LRRP position report, LRRP location request
 
 // Returns the number of bursts written to out (DMRDATATX_MAX_BURSTS * 12 bytes), 0 if the message does not fit.
 // group: the destination is a talkgroup (or all call), not a radio. text: TMS only (ASCII). lat / lon: LRRP only.
@@ -86,7 +86,7 @@ DMRDATATX_COLD int dmrDataTxBuild(uint8_t kind, uint32_t srcId, uint32_t dstId, 
 	int msgLen;
 	int blocks;
 	int pad;
-	uint16_t port = ((kind == DMRDATATX_LRRP) ? 4001U : 4007U);
+	uint16_t port = ((kind == DMRDATATX_TMS) ? 4007U : 4001U);// LRRP and LRRP request share 4001
 	uint32_t sum = 0;
 	const int maxApp = (int)(sizeof(msg) - DMRDATATX_BURST_BYTES - 28 - 4);// header burst, IP + UDP, CRC-32
 
@@ -112,6 +112,20 @@ DMRDATATX_COLD int dmrDataTxBuild(uint8_t kind, uint32_t srcId, uint32_t dstId, 
 			return 0;// too long
 		}
 		app[0] = (uint8_t)((appLen - 2) >> 8);// the length of what follows it
+		app[1] = (uint8_t)(appLen - 2);
+	}
+	else if (kind == DMRDATATX_LRRP_REQ)
+	{
+		// LRRP Immediate Location Request: ask the destination radio for its position. It replies with a 0x07
+		// immediate location report (the same packet this radio sends above), which dmrData.c receives and logs.
+		app[0] = 0x05;// immediate location request
+		app[2] = 0x22;// request ID: 4 bytes (the reply echoes it)
+		app[3] = 0x04;
+		app[4] = 0x00;
+		app[5] = 0x00;
+		app[6] = 0x00;
+		app[7] = sequence;
+		appLen = 8;
 		app[1] = (uint8_t)(appLen - 2);
 	}
 	else

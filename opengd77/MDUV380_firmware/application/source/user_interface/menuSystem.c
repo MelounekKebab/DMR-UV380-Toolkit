@@ -196,13 +196,13 @@ static menuFunctionData_t menuFunctions[] =
 		{ menuSelectiveCall5Tone,   NULL, NULL, 0 },
 		{ menuMorse,                NULL, NULL, 0 },
 		{ menuFoxHunt,              NULL, NULL, 0 },
-		{ menuGames,                NULL, NULL, 0 },
-		{ menuGameSnake,            NULL, NULL, 0 },
-		{ menuGameTetris,           NULL, NULL, 0 },
-		{ menuGameJammer,           NULL, NULL, 0 }, // in the slot of the removed Breakout, so no menu number moves
-		{ menuGames,                NULL, NULL, 0 }, // UI_GAME_2048: the game was removed, the slot is kept so no menu number moves
-		{ menuGameDino,             NULL, NULL, 0 },
-		{ menuGameScores,           NULL, NULL, 0 },
+		{ menuGamesRemoved,         NULL, NULL, 0 }, // MENU_GAMES to UI_GAME_SCORES: the games were removed,
+		{ menuGamesRemoved,         NULL, NULL, 0 }, // the slots are kept so that no menu number moves
+		{ menuGamesRemoved,         NULL, NULL, 0 },
+		{ menuGamesRemoved,         NULL, NULL, 0 },
+		{ menuGamesRemoved,         NULL, NULL, 0 },
+		{ menuGamesRemoved,         NULL, NULL, 0 },
+		{ menuGamesRemoved,         NULL, NULL, 0 },
 		{ menuMorseLog,             NULL, NULL, 0 },
 		{ menuAPRSLog,              NULL, NULL, 0 },
 		{ menuAPRSSend,             NULL, NULL, 0 },
@@ -1310,4 +1310,19 @@ void menuDisplaySettingOption(const char *entryText, const char *valueText)
 	displayPrintCore(0, DISPLAY_Y_POS_MENU_START + DISPLAY_V_OFFSET, valueText, FONT_SIZE_3, TEXT_ALIGN_CENTER, false);
 
 	displayThemeResetToDefault();
+}
+
+// The games were removed to free flash. Their menu numbers are kept, so that no
+// other one moves: the PTT lock in applicationMain.c relies on the order. Nothing
+// leads to them any more; should anything ever do so, this goes straight back.
+menuStatus_t menuGamesRemoved(uiEvent_t *event, bool isFirstRun)
+{
+	(void) event;
+
+	if (isFirstRun)
+	{
+		menuSystemPopPreviousMenu();
+	}
+
+	return MENU_STATUS_SUCCESS;
 }

@@ -23,3 +23,6 @@ desktop.ini
 
 # Built app binary (build it with tools/heardlog/build.bat)
 tools/heardlog/HeardLog.exe
+
+# Built release binaries (attach to a GitHub release, not tracked)
+release/

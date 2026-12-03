@@ -100,6 +100,12 @@ bool dmrPrivacyIsEnabled(void);
 // The key the call being received is decrypted with (its KID among the 5 keys, else the channel's key), NULL if none
 const uint8_t *dmrPrivacyRxKey(void);
 
+// TA8BMO: try to decrypt a received encrypted DMR DATA message in place (Motorola Enhanced Privacy / ARC4). extHdr =
+// the 12 byte proprietary (DPF 15) header that preceded it, which carries the key id and MI. Every stored key and a
+// few MI positions / drops are tried and a candidate is accepted only when the result begins with a valid IPv4
+// header, so a wrong key or format never corrupts a message that is shown. Returns true if it decrypted buf.
+bool dmrPrivacyTryDecryptData(const uint8_t *extHdr, uint8_t *buf, unsigned len, unsigned total);
+
 // ---- producer side: called from the HR-C6000 interrupt ----
 
 // A burst the chip flagged as "Received PI" with a good CRC; pi = the 12 bytes read from SPI0 page 2 reg 0.
