@@ -20,6 +20,7 @@ namespace HeardLog
 		public int Lat5, Lon5;
 		public ushort Port, Len;
 		public byte Kind, Flags, Slot, Sap, Cc;
+		public byte Dpf = 0xFF;// data packet format; 0xFF = this firmware (CPS header version < 2) does not report it
 		public byte[] Head = new byte[64];
 
 		public bool HasPos { get { return (Flags & 0x01) != 0; } }
@@ -46,6 +47,39 @@ namespace HeardLog
 				case 4008: return "TELE";
 				case 5016: return "ETSI";
 				default: return "UDP";
+			}
+		}
+
+		// Service Access Point (ETSI TS 102 361-1): tells IP data from header-compressed IP, proprietary, short data, ...
+		public string SapName()
+		{
+			switch (Sap)
+			{
+				case 0: return "0 UDT";
+				case 2: return "2 TCP/IP hdr-comp";
+				case 3: return "3 UDP/IP hdr-comp";
+				case 4: return "4 IP";
+				case 5: return "5 ARP";
+				case 9: return "9 Proprietary";
+				case 10: return "10 Short Data";
+				default: return Sap.ToString();
+			}
+		}
+
+		// Data Packet Format (low nibble of the data header). "-" when the firmware is too old to report it.
+		public string DpfName()
+		{
+			switch (Dpf)
+			{
+				case 0: return "0 UDT";
+				case 1: return "1 Response";
+				case 2: return "2 Unconfirmed";
+				case 3: return "3 Confirmed";
+				case 13: return "13 SD Defined";
+				case 14: return "14 SD Raw";
+				case 15: return "15 Proprietary";
+				case 0xFF: return "-";
+				default: return Dpf.ToString();
 			}
 		}
 
@@ -89,6 +123,7 @@ namespace HeardLog
 				sb.Append("   UDP port ").Append(Port);
 			}
 			sb.Append("   ").Append(Len).Append(" B").Append("\r\n");
+			sb.Append("SAP ").Append(SapName()).Append("   DPF ").Append(DpfName()).Append("   CC ").Append(Cc).Append("\r\n");
 			if ((IpSrc | IpDst) != 0)
 			{
 				sb.Append("src ").Append(Ip(IpSrc)).Append("  dst ").Append(Ip(IpDst)).Append("\r\n");
@@ -184,6 +219,7 @@ namespace HeardLog
 			{
 				throw new IOException("The radio has no data log. Flash firmware with this feature.");
 			}
+			int version = BitConverter.ToUInt16(h, 0);
 			int count = BitConverter.ToUInt16(h, 2);
 			uint nowSecs = BitConverter.ToUInt32(h, 4);
 			int msgSize = BitConverter.ToUInt16(h, 8);
@@ -196,12 +232,12 @@ namespace HeardLog
 				{
 					break;
 				}
-				list.Add(Parse(d, nowSecs, readAt));
+				list.Add(Parse(d, nowSecs, readAt, version));
 			}
 			return list;
 		}
 
-		static DataMsg Parse(byte[] d, uint nowSecs, DateTime readAt)
+		static DataMsg Parse(byte[] d, uint nowSecs, DateTime readAt, int version)
 		{
 			DataMsg m = new DataMsg();
 			m.Src = BitConverter.ToUInt32(d, 0);
@@ -219,6 +255,11 @@ namespace HeardLog
 			m.Sap = d[35];
 			m.Cc = d[36];
 			Array.Copy(d, 37, m.Head, 0, 64);
+			// version >= 2: the data packet format is in the last byte of the record (what used to be trailing padding)
+			if ((version >= 2) && (d.Length >= 102))
+			{
+				m.Dpf = d[101];
+			}
 			m.When = readAt.AddSeconds(-Math.Max(0, (double)nowSecs - secs));
 			return m;
 		}
@@ -290,7 +331,7 @@ namespace HeardLog
 		Button readBtn, mapBtn, csvBtn;
 		List<DataMsg> msgs = new List<DataMsg>();
 
-		static readonly string[] Cols = { "Time", "From (ID)", "To", "Type", "Coordinates", "Info", "CC", "TS" };
+		static readonly string[] Cols = { "Time", "From (ID)", "To", "Type", "SAP", "DPF", "Coordinates", "Info", "CC", "TS" };
 
 		public DataPanel(Func<ITransport> getConn, Action<string> status)
 		{
@@ -320,7 +361,7 @@ namespace HeardLog
 			grid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(243, 246, 250);
 			grid.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI Semibold", 9.5f);
 			grid.RowTemplate.Height = 25;
-			int[] weights = { 120, 85, 85, 60, 130, 160, 35, 40 };
+			int[] weights = { 120, 80, 70, 55, 110, 110, 105, 130, 32, 35 };
 			for (int i = 0; i < Cols.Length; i++)
 			{
 				grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = Cols[i], FillWeight = weights[i] });
@@ -456,6 +497,8 @@ namespace HeardLog
 				m.Src.ToString(),
 				(m.Group ? "TG" : "") + m.Dst,
 				m.TypeName(),
+				m.SapName(),
+				m.DpfName(),
 				m.HasPos ? (m.Lat.ToString("0.00000", CultureInfo.InvariantCulture) + " " + m.Lon.ToString("0.00000", CultureInfo.InvariantCulture)) : "",
 				m.Info(),
 				m.Cc.ToString(),

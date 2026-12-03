@@ -67,6 +67,9 @@ typedef struct
 	uint8_t  sap;// service access point from the header
 	uint8_t  cc;// colour code it was received with
 	uint8_t  head[DMRDATA_HEAD_BYTES];
+	uint8_t  dpf;// TA8BMO: data packet format (low nibble of the data header): 2 unconfirmed, 3 confirmed, 13/14 short data,
+	             // 1 response, 15 proprietary. Sits in what was trailing padding, so sizeof() and all earlier offsets are
+	             // unchanged; the CPS header version (now 2) tells an older PC app whether this byte is present.
 } dmrDataMsg_t;
 
 typedef struct

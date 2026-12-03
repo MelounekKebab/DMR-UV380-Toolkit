@@ -107,22 +107,23 @@ DMRDATA_COLD static int32_t ddLrrpAngle(const uint8_t *p, int64_t span)
 	return (int32_t)(((int64_t)v * span) / 4294967296LL);
 }
 
-// Motorola LRRP response (0x07 immediate, 0x0B / 0x0D triggered location): cmd, len, then tokens. The position
-// tokens 0x51 / 0x54 / 0x55 (circle) and 0x66 / 0x69 / 0x6A (point) are followed by lat and lon.
-DMRDATA_COLD static bool ddLrrpPosition(const uint8_t *d, uint32_t n, int32_t *lat5, int32_t *lon5)
+// A Motorola LRRP 2D position element token: circle 0x51 / 0x54 / 0x55 / 0x56, point 0x66 / 0x69 / 0x6A. Each is
+// followed by lat (4 bytes) and lon (4 bytes). 0x56 was seen on the proprietary (non-IP) LRRP of a real system.
+DMRDATA_COLD static bool ddLrrpToken(uint8_t t)
+{
+	return (t == 0x51U) || (t == 0x54U) || (t == 0x55U) || (t == 0x56U) ||
+	       (t == 0x66U) || (t == 0x69U) || (t == 0x6AU);
+}
+
+// Scan for a position element from offset 'start': a token, then lat (signed 32 bit big endian x 180 / 2^32) and
+// lon (x 360 / 2^32). Returns the first non-zero position found.
+DMRDATA_COLD static bool ddLrrpScan(const uint8_t *d, uint32_t n, uint32_t start, int32_t *lat5, int32_t *lon5)
 {
 	uint32_t i;
 
-	if ((n < LRRP_MIN_BYTES) || ((d[0] != 0x07U) && (d[0] != 0x0BU) && (d[0] != 0x0DU)))
+	for (i = start; (i + 9U) <= n; i++)
 	{
-		return false;
-	}
-
-	for (i = 2; (i + 9U) <= n; i++)
-	{
-		uint8_t t = d[i];
-
-		if ((t == 0x51U) || (t == 0x54U) || (t == 0x55U) || (t == 0x66U) || (t == 0x69U) || (t == 0x6AU))
+		if (ddLrrpToken(d[i]))
 		{
 			int32_t lat = ddLrrpAngle(&d[i + 1U], 18000000LL);
 			int32_t lon = ddLrrpAngle(&d[i + 5U], 36000000LL);
@@ -137,6 +138,17 @@ DMRDATA_COLD static bool ddLrrpPosition(const uint8_t *d, uint32_t n, int32_t *l
 	}
 
 	return false;
+}
+
+// Motorola LRRP response (0x07 immediate, 0x0B / 0x0D triggered location) carried in UDP: cmd, len, then the tokens.
+DMRDATA_COLD static bool ddLrrpPosition(const uint8_t *d, uint32_t n, int32_t *lat5, int32_t *lon5)
+{
+	if ((n < LRRP_MIN_BYTES) || ((d[0] != 0x07U) && (d[0] != 0x0BU) && (d[0] != 0x0DU)))
+	{
+		return false;
+	}
+
+	return ddLrrpScan(d, n, 2U, lat5, lon5);
 }
 
 // File one message in the ring. head = the first bytes to keep (headLen of them).
@@ -211,6 +223,25 @@ DMRDATA_COLD static void ddFinish(uint32_t len, uint32_t total)
 		m.kind = DMRDATA_KIND_SHORT;
 	}
 
+	// TA8BMO: LRRP position reports also arrive as proprietary (SAP 9) data, not wrapped in IP/UDP. The real systems
+	// seen put the position element at a fixed offset (4) right after a 4 byte header: token 0x51 / 0x56, then lat
+	// (x180/2^32) and lon (x360/2^32). The IP path above only catches LRRP on UDP port 4001. Checking just that one
+	// spot (rather than scanning the whole message, which would let random proprietary bytes decode to a bogus
+	// position) keeps it reliable; widen the offset / token set here if another system places the element elsewhere.
+	if ((pos == false) && (m.kind == DMRDATA_KIND_RAW) && (pn >= 13U) &&
+			((payload[4] == 0x51U) || (payload[4] == 0x56U)))
+	{
+		int32_t la = ddLrrpAngle(&payload[5], 18000000LL);
+		int32_t lo = ddLrrpAngle(&payload[9], 36000000LL);
+
+		if ((la != 0) || (lo != 0))
+		{
+			lat = la;
+			lon = lo;
+			pos = true;
+		}
+	}
+
 	if ((pos == false) && ((m.kind == DMRDATA_KIND_SHORT) || (m.kind == DMRDATA_KIND_RAW)))
 	{
 		pos = ddSdPosition(payload, pn, &lat, &lon);
@@ -226,6 +257,7 @@ DMRDATA_COLD static void ddFinish(uint32_t len, uint32_t total)
 	m.flags = (uint8_t)(dd.flags | (pos ? DMRDATA_F_POS : 0U));
 	m.slot = dd.slot;
 	m.sap = dd.sap;
+	m.dpf = dd.dpf;
 	m.cc = dd.cc;
 	m.lat5 = lat;
 	m.lon5 = lon;
@@ -423,6 +455,7 @@ DMRDATA_COLD void dmrDataNoteBurst(uint8_t dataType, uint8_t slot, uint8_t cc, c
 			m.src = (((uint32_t)p[5] << 16) | ((uint32_t)p[6] << 8) | (uint32_t)p[7]);
 			m.slot = slot;
 			m.sap = (uint8_t)(p[1] >> 4);
+			m.dpf = DPF_RESPONSE;
 			m.cc = cc;
 			m.len = 12;
 			ddPush(&m, p, 12);
@@ -625,7 +658,7 @@ DMRDATA_COLD bool dmrDataCpsRead(uint32_t address, uint8_t *out, uint32_t *lengt
 		dmrDataCpsHeader_t h;
 
 		memset(&h, 0, sizeof(h));
-		h.version = 1;
+		h.version = 2;// 2: dmrDataMsg_t carries the data packet format (dpf) in its last byte
 		h.count = dd.count;
 		h.nowSecs = (uint32_t)uiDataGlobal.dateTimeSecs;
 		h.msgSize = (uint16_t)sizeof(dmrDataMsg_t);
